@@ -1,0 +1,88 @@
+    /*
+     * Linux x86 (32bit) における “生” システムコール呼び出し例である。
+     *
+     * 重要ポイント:
+     * - これは libc を使わず、ユーザ空間から直接カーネルへ入る。
+     * - x86 32bit の旧来 ABI では「int $0x80」でカーネルへトラップする。
+     * - システムコール番号は EAX、引数は EBX, ECX, EDX, ESI, EDI, EBP に入れる。
+     *
+     * 今回呼ぶもの:
+     *   write(1, message, 12) で "Hello World\n" を stdout に出す
+     *   exit(0) で終了する
+     */
+
+    #include <sys/syscall.h>   /* SYS_write / SYS_exit などのシステムコール番号定義 */
+
+    .text                     /* 以降は命令(コード)を置くセクション */
+    .globl  _start            /* リンカに「_start は外部から参照される入口」と伝える */
+
+_start:
+    /*
+     * write(fd=1, buf=message, count=12) を発行する。
+     *
+     * Linux x86(32bit) syscall 呼び出し規約:
+     *   EAX = システムコール番号
+     *   EBX = 第1引数
+     *   ECX = 第2引数
+     *   EDX = 第3引数
+     *   (以降 ESI, EDI, EBP が第4〜第6引数)
+     *
+     * write の戻り値:
+     *   成功: 書き込んだバイト数(>=0) が EAX に入る
+     *   失敗: -errno が EAX に入る (例: -EPIPE など)
+     * この例では戻り値をチェックしていない(最小例)。
+     */
+
+    mov     $12, %edx         /* 第3引数 count = 12 bytes
+                               * "Hello World\n" は 12 文字(改行含む)なので 12。
+                               */
+    mov     $message, %ecx    /* 第2引数 buf = message の先頭アドレス
+                               * ユーザ空間のメモリアドレスを渡すと、
+                               * カーネル側が copy_from_user 等で内容を読む。
+                               */
+    mov     $1, %ebx          /* 第1引数 fd = 1 (stdout)
+                               * 0: stdin, 1: stdout, 2: stderr が慣例。
+                               */
+    mov     $SYS_write, %eax  /* EAX = SYS_write (write の syscall 番号) */
+
+    int     $0x80             /* ソフトウェア割り込みでカーネルへ遷移
+                               *
+                               * 何が起きるか(ざっくり):
+                               * - CPU が特権レベルを切り替え(ユーザ→カーネル)
+                               * - カーネルの割り込みハンドラへ制御が移る
+                               * - EAX の syscall 番号に応じた処理(write)が実行される
+                               * - 結果(戻り値)が EAX に入ってユーザ空間へ戻る
+                               */
+
+    /*
+     * ここで本来は EAX を見て write が成功したかを判断できる。
+     * 例:
+     *   test %eax, %eax
+     *   js   error
+     * みたいに「負ならエラー(-errno)」で分岐可能。
+     *
+     * ただし今回は最小例なのでそのまま exit に進む。
+     */
+
+    /*
+     * exit(status=0) を発行する。
+     * exit は成功しても戻ってこない(プロセスが消える)。
+     */
+
+    xor     %ebx, %ebx        /* 第1引数 status = 0
+                               * xor reg, reg は reg を 0 にする定番パターン。
+                               * mov $0, %ebx より短い命令になることが多い。
+                               */
+    mov     $SYS_exit, %eax   /* EAX = SYS_exit (exit の syscall 番号) */
+    int     $0x80             /* カーネルへ。プロセス終了するので制御は戻らない */
+
+    /*
+     * ＜ここにはリターンしない＞
+     * exit によってこのプロセスの資源はカーネルに回収され、スケジューリング対象から外れる。
+     */
+
+message:
+    .ascii  "Hello World\n"   /* 出力する文字列(終端 NUL '\0' は付かない点に注意)
+                               * .ascii は “そのままのバイト列” を置くだけ。
+                               * printf 的な文字列ではないので \0 は不要(今回 count を 12 で指定)。
+                               */
